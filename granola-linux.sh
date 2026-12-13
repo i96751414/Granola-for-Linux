@@ -4,7 +4,8 @@ set -euo pipefail
 
 SRC="${1:-}"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/Applications/granola}"
-CACHE_DIR="${CACHE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/.cache}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CACHE_DIR="${CACHE_DIR:-$SCRIPT_DIR/.cache}"
 DESKTOP_FILE="${DESKTOP_FILE:-$HOME/.local/share/applications/granola.desktop}"
 # Same feed the official macOS installer reads to find the latest release.
 UPDATE_FEED="https://api.granola.ai/v1/check-for-update/Granola-mac-universal/latest-mac.yml"
@@ -22,7 +23,7 @@ mkdir -p "$CACHE_DIR"
 
 step "Checking prerequisites"
 
-for cmd in node npm python3 curl make; do
+for cmd in node npm python3 curl make patch; do
   command -v "$cmd" >/dev/null || die "'$cmd' not found. Please install it."
 done
 
@@ -172,29 +173,49 @@ PYEOF
 
 step "Rebuilding better-sqlite3-multiple-ciphers for Linux"
 
-# Granola ships a *patched* fork of better-sqlite3-multiple-ciphers: it adds an
-# updateHook() method that the renderer's cache layer calls on startup. Upstream
-# npm builds do not have it, so dropping in a stock prebuilt binary gets you a
-# window that dies with "r.updateHook is not a function".
+# Granola ships a *patched* better-sqlite3-multiple-ciphers: it adds an
+# updateHook() method that the renderer's cache layer calls on startup, and
+# compiles SQLite with SQLITE_ENABLE_BYTECODE_VTAB. Stock npm builds have
+# neither, so dropping in a prebuilt binary gets you a window that dies with
+# "r.updateHook is not a function". The bundled .node file is macOS-only.
 #
-# Their full C++ source is inside app.asar.unpacked, so build *that*. Only
-# binding.gyp is missing from the bundle; take it from the matching npm release.
+# Releases up to module 12.x shipped Granola's full C++ source in
+# app.asar.unpacked: build that, adding the binding.gyp it lacks. From 13.x on
+# they ship no source, so build the public npm release of the same version
+# with patches/better-sqlite3-multiple-ciphers.patch, our port of their
+# changes. Either way only the binary is replaced; Granola's JS wrapper stays.
 BS3="$INSTALL_DIR/resources/app.asar.unpacked/node_modules/better-sqlite3-multiple-ciphers"
 BS3_VER="$(node -p "require('$BS3/package.json').version")"
-info "building Granola's fork of v$BS3_VER from source"
+BS3_PATCH="$SCRIPT_DIR/patches/better-sqlite3-multiple-ciphers.patch"
 
-cp -r "$BS3" "$WORK/bs3"
 ( cd "$WORK" && npm pack "better-sqlite3-multiple-ciphers@$BS3_VER" --silent >/dev/null \
-    && tar xzf better-sqlite3-multiple-ciphers-*.tgz ) || die "could not fetch binding.gyp from npm"
-cp "$WORK/package/binding.gyp" "$WORK/bs3/"
+    && tar xzf better-sqlite3-multiple-ciphers-*.tgz ) \
+  || die "could not download better-sqlite3-multiple-ciphers@$BS3_VER from npm"
 
-( cd "$WORK/bs3" && CC="$CC" CXX="$CXX" npx --yes node-gyp rebuild --release \
+if [[ -d "$BS3/src" ]]; then
+  info "building Granola's own source of v$BS3_VER"
+  cp -r "$BS3" "$WORK/bs3"
+  cp "$WORK/package/binding.gyp" "$WORK/bs3/"
+else
+  info "building npm v$BS3_VER with Granola's changes ($(basename "$BS3_PATCH"))"
+  mv "$WORK/package" "$WORK/bs3"
+  # Some releases are packed with CRLF line endings, which patch refuses to match.
+  find "$WORK/bs3/src" "$WORK/bs3/deps" -maxdepth 2 -type f \
+    \( -name '*.cpp' -o -name '*.hpp' -o -name '*.gypi' \) -exec sed -i 's/\r$//' {} +
+  ( cd "$WORK/bs3" && patch -p1 --forward --no-backup-if-mismatch -s <"$BS3_PATCH" ) \
+    || die "$(basename "$BS3_PATCH") does not apply to v$BS3_VER. See \"Maintaining\" in README.md"
+  ( cd "$WORK/bs3" && npm install --ignore-scripts --omit=dev --no-audit --no-fund --silent ) \
+    || die "could not install the build dependencies (node-addon-api)"
+fi
+
+# --force_build=1 makes 13.x compile instead of picking the bundled prebuild.
+( cd "$WORK/bs3" && CC="$CC" CXX="$CXX" npx --yes node-gyp rebuild --release --force_build=1 \
     --runtime=electron --target="$EL_VER" --arch=x64 \
     --dist-url=https://electronjs.org/headers ) >"$WORK/build.log" 2>&1 \
   || { tail -30 "$WORK/build.log"; die "native build failed (full log: $WORK/build.log)"; }
 
-cp "$WORK/bs3/build/Release/better_sqlite3.node" \
-   "$WORK/bs3/build/Release/test_extension.node" "$BS3/build/Release/"
+mkdir -p "$BS3/build/Release"
+cp "$WORK/bs3/build/Release/better_sqlite3.node" "$BS3/build/Release/"
 
 
 step "Installing launcher and desktop entry"
@@ -241,17 +262,22 @@ ELECTRON_RUN_AS_NODE=1 NODE_PATH="$INSTALL_DIR/resources/app.asar/node_modules" 
   "$INSTALL_DIR/electron" -e "
     const Database = require('$BS3/lib/index.js');
     const db = new Database('$WORK/smoke.db');
-    db.pragma(\"cipher='sqlcipher'\");
-    db.pragma(\"key='smoketest'\");
+    // Same cipher choice and key format as Granola's sqlite worker.
+    const cipher = db.pragma('mc_aes_info', { simple: true }) === 'hardware' ? 'aegis' : 'chacha20';
+    db.pragma(\"cipher = '\" + cipher + \"'\");
+    db.pragma('key = \"raw:hex:' + 'ab'.repeat(32) + '\"');
+    db.pragma('journal_mode = WAL');
     db.exec('CREATE TABLE t(a)');
-    let fired = false;
-    db.updateHook(() => { fired = true; });
+    const events = [];
+    db.updateHook((op, schema, table, rowid) => events.push([op, schema, table, rowid].join(':')));
     db.prepare('INSERT INTO t VALUES (1)').run();
+    db.prepare('UPDATE t SET a = 2 WHERE a = 1').run();
     if (db.prepare('SELECT count(*) c FROM t').get().c !== 1) throw new Error('insert failed');
-    if (!fired) throw new Error('updateHook did not fire');
+    if (events.join() !== 'insert:main:t:1,update:main:t:1') throw new Error('updateHook reported ' + JSON.stringify(events));
+    if (!(db.prepare(\"SELECT count(*) c FROM bytecode('SELECT 1')\").get().c > 0)) throw new Error('no bytecode vtab');
     db.close();
   " || die "smoke test failed, the app would not start"
-info "encrypted database + updateHook both work"
+info "encrypted database, updateHook and bytecode vtab all work"
 
 printf '\n\033[32m✓ Granola %s is installed.\033[0m\n' "$APP_VER"
 printf '  Launch it from your application menu, or run:\n    %s\n\n' "$INSTALL_DIR/granola.sh"
