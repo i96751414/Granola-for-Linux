@@ -41,6 +41,7 @@ If you would rather not run the script, the conversion takes these steps:
 6. Rebuild `better-sqlite3-multiple-ciphers` for Linux with g++ 11 or newer. Granola's version adds an `updateHook()` and the `SQLITE_ENABLE_BYTECODE_VTAB` option, which no public build has. Releases up to module version 12.x include Granola's C++ source in `app.asar.unpacked`, so build that. Newer releases include only a macOS binary. For those, take the npm release with the same version, apply `patches/better-sqlite3-multiple-ciphers.patch`, and build with `node-gyp rebuild --force_build=1`. Replace only `build/Release/better_sqlite3.node` and keep Granola's JavaScript.
 7. Replace `resources/icons/iconTemplate*.png` with `mac-icon.png` at the same sizes (`scripts/tray-icon.py`). The originals are black macOS template glyphs, invisible on a dark panel.
 8. In `app.asar.unpacked/node_modules/electron-click-drag-plugin`, rename `index.js` to `index.granola.js` and put `overrides/electron-click-drag-plugin.js` in its place. On Wayland, the plugin's Linux build exits the app as soon as you press the mouse on the meeting indicator.
+9. On Ubuntu 23.10 and later, add the AppArmor profile that `granola-linux.sh` writes, or the app aborts at startup when you open it from the app menu. See the note below.
 
 Most of those fail with errors that do not point at the real cause. `granola-linux.sh` has the exact commands, with comments explaining each one.
 
@@ -52,6 +53,7 @@ Then launch Electron with `--disable-features=WebRtcAllowInputVolumeAdjustment`,
 - Granola's code belongs to Granola. Do not commit `app.asar`, the `.dmg`, or the release `.zip`. The `.gitignore` covers them and the `.cache/` download folder.
 - Running the script again is safe. It wipes and rebuilds the install folder and leaves your notes in `~/.config/Granola` alone.
 - `./uninstall.sh --purge` also removes the local notes cache and login.
+- Ubuntu 23.10 and later block the user namespaces that Chromium's sandbox needs, unless an AppArmor profile allows them. Without one, Granola aborts at startup when you open it from the app menu. When that restriction is on, the script installs `/etc/apparmor.d/granola` (it asks for your password). This is how Ubuntu handles Chrome and VS Code. The profile allows `~/Applications/granola/granola`, which is in a folder you can write to, so anything running as you could use that path to get user namespaces. `./uninstall.sh` removes the profile.
 
 ## Maintaining
 

@@ -7,6 +7,7 @@ INSTALL_DIR="${INSTALL_DIR:-$HOME/Applications/granola}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CACHE_DIR="${CACHE_DIR:-$SCRIPT_DIR/.cache}"
 DESKTOP_FILE="${DESKTOP_FILE:-$HOME/.local/share/applications/granola.desktop}"
+APPARMOR_PROFILE=/etc/apparmor.d/granola
 # Same feed the official macOS installer reads to find the latest release.
 UPDATE_FEED="https://api.granola.ai/v1/check-for-update/Granola-mac-universal/latest-mac.yml"
 # Pinned tools. Bump the version and hash together.
@@ -295,6 +296,48 @@ ELECTRON_RUN_AS_NODE=1 NODE_PATH="$INSTALL_DIR/resources/app.asar/node_modules" 
   "$INSTALL_DIR/granola" "$SCRIPT_DIR/scripts/smoke-test.js" "$INSTALL_DIR" \
   || die "smoke test failed, the app would not start"
 info "encrypted database, updateHook, bytecode vtab and every native call Granola makes all work"
+
+
+# Ubuntu 23.10 and later restrict unprivileged user namespaces through
+# AppArmor. Chromium's sandbox needs them, so Electron falls back to its setuid
+# chrome-sandbox helper, which a user install can't make root-owned, and
+# aborts: "The SUID sandbox helper binary was found, but is not configured
+# correctly". From the app menu Granola then just doesn't open; a terminal
+# that already runs under a permissive profile (some IDEs) hides the problem.
+# Ubuntu's own fix for Chrome and VS Code is a profile that grants the binary
+# user namespaces and leaves it otherwise unconfined, so install one of those.
+# The binary sits in a folder you can write to, so anything running as you
+# could use that path to get user namespaces: the same exposure as turning the
+# restriction off, but limited to one path.
+if [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" == 1 ]]; then
+  step "Allowing Chromium's sandbox under AppArmor"
+  cat >"$WORK/apparmor" <<EOF
+# Installed by granola-linux.sh. Lets Granola's Electron create the user
+# namespaces its sandbox needs. The app is otherwise unconfined.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile granola "$INSTALL_DIR/granola" flags=(unconfined) {
+  userns,
+
+  include if exists <local/granola>
+}
+EOF
+  if cmp -s "$WORK/apparmor" "$APPARMOR_PROFILE"; then
+    info "$APPARMOR_PROFILE is up to date"
+  else
+    info "installing $APPARMOR_PROFILE (asks for your password)"
+    if sudo install -m 644 "$WORK/apparmor" "$APPARMOR_PROFILE" \
+        && sudo apparmor_parser -r "$APPARMOR_PROFILE"; then
+      info "profile loaded"
+    else
+      cp "$WORK/apparmor" "$CACHE_DIR/granola.apparmor"
+      printf '\033[33mwarning:\033[0m could not install the AppArmor profile, so Granola will not start from the app menu. Install it with:\n' >&2
+      printf '    sudo install -m 644 %q %q && sudo apparmor_parser -r %q\n' \
+        "$CACHE_DIR/granola.apparmor" "$APPARMOR_PROFILE" "$APPARMOR_PROFILE" >&2
+    fi
+  fi
+fi
 
 printf '\n\033[32m✓ Granola %s is installed.\033[0m\n' "$APP_VER"
 printf '  Launch it from your application menu, or run:\n    %s\n\n' "$INSTALL_DIR/granola.sh"
