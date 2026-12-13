@@ -9,6 +9,10 @@ CACHE_DIR="${CACHE_DIR:-$SCRIPT_DIR/.cache}"
 DESKTOP_FILE="${DESKTOP_FILE:-$HOME/.local/share/applications/granola.desktop}"
 # Same feed the official macOS installer reads to find the latest release.
 UPDATE_FEED="https://api.granola.ai/v1/check-for-update/Granola-mac-universal/latest-mac.yml"
+# Pinned tools. Bump the version and hash together.
+SEVENZIP_URL="https://www.7-zip.org/a/7z2501-linux-x64.tar.xz"
+SEVENZIP_SHA256="4ca3b7c6f2f67866b92622818b58233dc70367be2f36b498eb0bdeaaa44b53f4"
+NODE_GYP="node-gyp@13"
 
 die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 step() { printf '\n\033[1;36m==>\033[0m \033[1m%s\033[0m\n' "$*"; }
@@ -33,8 +37,10 @@ if [[ -z "$SEVENZZ" ]]; then
   SEVENZZ="$CACHE_DIR/7zz"
   if [[ ! -x "$SEVENZZ" ]]; then
     info "7zz not found, downloading the official static build (LZFSE support)"
-    curl -fsSL -o "$WORK/7z.tar.xz" https://www.7-zip.org/a/7z2501-linux-x64.tar.xz \
+    curl -fsSL -o "$WORK/7z.tar.xz" "$SEVENZIP_URL" \
       || die "could not download 7zz; install it manually and re-run"
+    echo "$SEVENZIP_SHA256  $WORK/7z.tar.xz" | sha256sum -c --quiet - \
+      || die "checksum mismatch for $SEVENZIP_URL"
     tar xf "$WORK/7z.tar.xz" -C "$CACHE_DIR" 7zz
     chmod +x "$SEVENZZ"
   fi
@@ -58,15 +64,23 @@ if [[ -z "$SRC" ]]; then
 
   # The .dmg on granola.ai/download is now a ~1 MB installer that fetches the
   # app at runtime, so it holds no app.asar. Fetch the full app zip from the
-  # same update feed that installer uses. The x64 zip is the smallest, and the
-  # architecture does not matter: only the platform-independent JS is used.
+  # same update feed that installer uses. Any of the macOS zips works, since
+  # only the platform-independent JS is used; prefer the smaller single-arch
+  # ones. Names come from the feed rather than being built from the version.
   FEED_URL="$(curl -fsSL -o "$WORK/latest-mac.yml" -w '%{url_effective}' "$UPDATE_FEED")" \
     || die "could not reach Granola's update feed"
   GR_VER="$(sed -n 's/^version: *//p' "$WORK/latest-mac.yml" | head -1)"
-  GR_ZIP="Granola-$GR_VER-mac-x64.zip"
-  GR_SHA="$(awk -v u="url: $GR_ZIP" 'index($0,u){getline; sub(/^ *sha512: */,""); print; exit}' "$WORK/latest-mac.yml")"
-  [[ -n "$GR_VER" && -n "$GR_SHA" ]] || die "unexpected update feed format; download the zip manually and pass it as an argument"
-  info "latest release: $GR_VER"
+  # One "<name> <sha512>" line per file listed under `files:`.
+  awk '/^ *- url: /{u=$3} /^ +sha512: /{if(u){print u, $2; u=""}}' "$WORK/latest-mac.yml" >"$WORK/zips"
+  GR_ZIP="" GR_SHA=""
+  for arch in x64 arm64 universal; do
+    read -r GR_ZIP GR_SHA < <(grep -E -- "-mac-$arch\.zip " "$WORK/zips" || true) || true
+    [[ -n "$GR_ZIP" ]] && break
+  done
+  [[ -n "$GR_VER" && -n "$GR_ZIP" && -n "$GR_SHA" ]] \
+    || die "unexpected update feed format; download the zip manually and pass it as an argument"
+  [[ "$GR_ZIP" =~ ^[A-Za-z0-9._-]+$ ]] || die "unexpected file name in the update feed: $GR_ZIP"
+  info "latest release: $GR_VER ($GR_ZIP)"
 
   SRC="$CACHE_DIR/$GR_ZIP"
   if [[ ! -f "$SRC" ]]; then
@@ -117,15 +131,23 @@ info "Electron $EL_VER"
 
 step "Fetching the Linux Electron runtime"
 
-ZIP="$CACHE_DIR/electron-v$EL_VER-linux-x64.zip"
+EL_BASE="https://github.com/electron/electron/releases/download/v$EL_VER"
+EL_FILE="electron-v$EL_VER-linux-x64.zip"
+ZIP="$CACHE_DIR/$EL_FILE"
 if [[ ! -f "$ZIP" ]]; then
-  URL="https://github.com/electron/electron/releases/download/v$EL_VER/electron-v$EL_VER-linux-x64.zip"
-  info "downloading $URL"
-  curl -fL --progress-bar -o "$ZIP.part" "$URL" || die "download failed"
+  info "downloading $EL_BASE/$EL_FILE"
+  curl -fL --progress-bar -o "$ZIP.part" "$EL_BASE/$EL_FILE" || die "download failed"
   mv "$ZIP.part" "$ZIP"
 else
-  info "using cached $(basename "$ZIP")"
+  info "using cached $EL_FILE"
 fi
+# Electron publishes a SHASUMS256.txt with every release.
+curl -fsSL -o "$WORK/SHASUMS256.txt" "$EL_BASE/SHASUMS256.txt" || die "could not download Electron's checksums"
+EL_SHA="$(awk -v f="*$EL_FILE" '$2 == f {print $1}' "$WORK/SHASUMS256.txt")"
+[[ -n "$EL_SHA" ]] || die "$EL_FILE is not listed in Electron's SHASUMS256.txt"
+echo "$EL_SHA  $ZIP" | sha256sum -c --quiet - \
+  || { rm -f "$ZIP"; die "checksum mismatch for $EL_FILE (deleted it, re-run to download again)"; }
+info "checksum verified"
 
 rm -rf "$INSTALL_DIR"
 mkdir -p "$INSTALL_DIR"
@@ -197,7 +219,7 @@ else
 fi
 
 # --force_build=1 makes 13.x compile instead of picking the bundled prebuild.
-( cd "$WORK/bs3" && CC="$CC" CXX="$CXX" npx --yes node-gyp rebuild --release --force_build=1 \
+( cd "$WORK/bs3" && CC="$CC" CXX="$CXX" npx --yes "$NODE_GYP" rebuild --release --force_build=1 \
     --runtime=electron --target="$EL_VER" --arch=x64 \
     --dist-url=https://electronjs.org/headers ) >"$WORK/build.log" 2>&1 \
   || { tail -30 "$WORK/build.log"; die "native build failed (full log: $WORK/build.log)"; }
@@ -236,7 +258,7 @@ step "Smoke-testing the native module"
 ELECTRON_RUN_AS_NODE=1 NODE_PATH="$INSTALL_DIR/resources/app.asar/node_modules" \
   "$INSTALL_DIR/electron" "$SCRIPT_DIR/scripts/smoke-test.js" "$INSTALL_DIR" \
   || die "smoke test failed, the app would not start"
-info "encrypted database, updateHook and bytecode vtab all work"
+info "encrypted database, updateHook, bytecode vtab and every native call Granola makes all work"
 
 printf '\n\033[32m✓ Granola %s is installed.\033[0m\n' "$APP_VER"
 printf '  Launch it from your application menu, or run:\n    %s\n\n' "$INSTALL_DIR/granola.sh"

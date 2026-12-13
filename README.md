@@ -32,10 +32,10 @@ Set `INSTALL_DIR=` to install somewhere else. You need x86-64 and g++ 11 or newe
 If you would rather not run the script, the conversion takes six steps:
 
 1. Get the macOS app: the `Granola-<version>-mac-x64.zip` listed in `https://api.granola.ai/v1/check-for-update/Granola-mac-universal/latest-mac.yml`, or a full `.dmg`. Extract it with a modern `7zz`. The `p7zip` in most distros cannot read a `.dmg`'s LZFSE compression.
-2. Read the Electron version out of `Electron Framework.framework/.../Info.plist`, then download that exact Linux build.
+2. Read the Electron version out of `Electron Framework.framework/.../Info.plist`, then download that exact Linux build. Check it against the release's `SHASUMS256.txt`.
 3. Unzip the Linux runtime into your install folder and delete `resources/default_app.asar`.
 4. Copy `app.asar`, `app.asar.unpacked`, and `icons/` from the bundle into the runtime's `resources/`. Skip every Mac binary, since they all sit behind `darwin` checks.
-5. Patch the platform string inside `app.asar` so it reports `Windows`. Granola's API returns a 500 error for `platform=linux`, so sign-in fails without this. `scripts/patch-asar.py` does this.
+5. Patch `app.asar` so the platform it reports to Granola's servers is `Windows`. Granola's API returns a 500 error for `platform=linux`, so sign-in fails without this. `scripts/patch-asar.py` does this. Its comments explain which places it changes and which it leaves alone.
 6. Rebuild `better-sqlite3-multiple-ciphers` for Linux with g++ 11 or newer. Granola's version adds an `updateHook()` and the `SQLITE_ENABLE_BYTECODE_VTAB` option, which no public build has. Releases up to module version 12.x include Granola's C++ source in `app.asar.unpacked`, so build that. Newer releases include only a macOS binary. For those, take the npm release with the same version, apply `patches/better-sqlite3-multiple-ciphers.patch`, and build with `node-gyp rebuild --force_build=1`. Replace only `build/Release/better_sqlite3.node` and keep Granola's JavaScript.
 
 Four of those six fail with errors that do not point at the real cause. `granola-linux.sh` has the exact commands, with comments explaining each one.
@@ -58,16 +58,18 @@ Most Granola updates need nothing. The script reads the Electron and module vers
 | `granola-linux.sh` | The installer. It runs top to bottom, one step per section. |
 | `launcher/granola.sh` | Installed as the app's launcher. Its comments explain each Electron flag. |
 | `scripts/patch-asar.py` | Same-length byte patches to `app.asar`. Add new ones to its `PATCHES` list. |
-| `scripts/smoke-test.js` | The post-install check of the SQLite module. It can also check an existing install; see its header. |
+| `scripts/smoke-test.js` | The post-install check of the SQLite module, including that every native method Granola's JavaScript calls exists. It can also check an existing install; see its header. |
 | `patches/better-sqlite3-multiple-ciphers.patch` | Granola's SQLite changes, ported onto the public npm release. |
 
-Two things can break.
+The downloads of `7zz` and `node-gyp` are pinned at the top of `granola-linux.sh`. When you bump `7zz`, update its URL and SHA-256 together. Granola's zip and Electron are checked against the checksums their publishers list.
 
-**The SQLite patch stops applying.** This happens when Granola moves to a new version of `better-sqlite3-multiple-ciphers`. The script stops with "does not apply to vX.Y.Z". To fix it:
+Three things can break, and each one stops the install with a message.
 
-1. Check what Granola changed. Compare the release's `app.asar.unpacked/node_modules/better-sqlite3-multiple-ciphers/lib/` with `lib/` from `npm pack better-sqlite3-multiple-ciphers@X.Y.Z`. Today the only intended differences are the `updateHook` wrapper in `lib/methods/wrappers.js` and `lib/database.js`, and a `lib/binding.js` that refuses prebuilt binaries. Its comment names the native patches. A new method there means a new native change to port.
+**The SQLite patch stops applying, or Granola needs a new native method.** The first happens when Granola moves to a new version of `better-sqlite3-multiple-ciphers`: the script stops with "does not apply to vX.Y.Z". For the second, the smoke test stops with "Granola's JS calls native methods the rebuilt module lacks", naming them. To fix either:
+
+1. Check what Granola changed. Compare the release's `app.asar.unpacked/node_modules/better-sqlite3-multiple-ciphers/lib/` with `lib/` from `npm pack better-sqlite3-multiple-ciphers@X.Y.Z`. Today the only intended differences are the `updateHook` wrapper in `lib/methods/wrappers.js` and `lib/database.js`, and a `lib/binding.js` that refuses prebuilt binaries. Its comment names the native patches.
 2. Unpack the npm release twice, as `a/` and `b/`. Apply the old patch to `b/` with `patch -p1` and fix the rejected hunks by hand.
 3. Run `diff -ruN a/deps/defines.gypi b/deps/defines.gypi; diff -ruN a/src b/src`. Put the output under the header of `patches/better-sqlite3-multiple-ciphers.patch`.
-4. Run the script. Its smoke test, `scripts/smoke-test.js`, opens a database encrypted the way Granola does it. It then checks that `updateHook` reports inserts and updates and that the `bytecode()` table exists.
+4. Run the script. Its smoke test, `scripts/smoke-test.js`, opens a database encrypted the way Granola does it. It checks that `updateHook` reports inserts and updates, that the `bytecode()` table exists, and that no native method is missing.
 
-**A byte patch stops matching.** If Granola's bundler output changes, `scripts/patch-asar.py` fails with "no platform fallback found". Find the new spelling in `app.asar` and add it to that patch's `patterns`. A replacement can't be longer than the text it replaces; the script checks this.
+**The platform patch meets code it doesn't recognise.** `scripts/patch-asar.py` finds every place Granola turns `win32` into `Windows`. It rewrites the ones that would send the real platform name, and leaves the ones that return a fixed value such as `null`, because those turn Windows-only features on or off. It stops with "unrecognised platform fallback" when the code after the mapping is anything else, such as a function call, and with "no platform mapping found" when there are no such places at all. Read the code it prints. If it passes the platform name to Granola's servers, extend `PASS_THROUGH` to accept it. Otherwise, extend `LITERAL`.
