@@ -49,7 +49,8 @@ info "7zz:  $SEVENZZ"
 
 
 CXX=""
-for v in 15 14 13 12 11; do
+# Newest first, past what exists today, so a newer versioned g++ is still found.
+for v in $(seq 30 -1 11); do
   if command -v "g++-$v" >/dev/null; then CXX="g++-$v"; CC="gcc-$v"; break; fi
 done
 if [[ -z "$CXX" ]] && command -v g++ >/dev/null; then
@@ -253,7 +254,7 @@ Comment=AI Notepad for meetings
 Exec=$INSTALL_DIR/granola.sh %U
 Icon=$INSTALL_DIR/granola-icon.png
 Terminal=false
-Categories=Office;Utility;
+Categories=Office;
 StartupWMClass=granola
 MimeType=x-scheme-handler/granola;
 EOF
