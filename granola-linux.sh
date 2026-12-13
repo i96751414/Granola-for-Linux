@@ -152,17 +152,27 @@ info "checksum verified"
 rm -rf "$INSTALL_DIR"
 mkdir -p "$INSTALL_DIR"
 "$SEVENZZ" x "$ZIP" -o"$INSTALL_DIR" -y >/dev/null
-chmod +x "$INSTALL_DIR/electron"
 rm -f "$INSTALL_DIR/resources/default_app.asar"   # the "welcome to Electron" demo
+# Electron reports app.isPackaged = false when its executable is called
+# "electron", and Granola then runs as a development build: it trusts its dev
+# domains, reports itself as "development", downloads React DevTools at
+# startup, and looks for its tray icons and UI media inside app.asar, where
+# they are not. Any other name makes it a packaged (production) app.
+mv "$INSTALL_DIR/electron" "$INSTALL_DIR/granola"
+chmod +x "$INSTALL_DIR/granola"
 
 
 step "Extracting the app payload"
 
 
-"$SEVENZZ" x "$SRC" "$RES/app.asar" "$RES/app.asar.unpacked" "$RES/icons" \
+# A packaged build reads its icons and UI images (ui-media) from resources/.
+# The other folders there (native, native-host, managed-update) are macOS
+# binaries and scripts that only darwin code paths use.
+"$SEVENZZ" x "$SRC" "$RES/app.asar" "$RES/app.asar.unpacked" "$RES/icons" "$RES/ui-media" \
   -o"$WORK/pkg" -y >/dev/null
 cp -r "$WORK/pkg/$RES/app.asar" "$WORK/pkg/$RES/app.asar.unpacked" \
       "$WORK/pkg/$RES/icons" "$INSTALL_DIR/resources/"
+[[ -d "$WORK/pkg/$RES/ui-media" ]] && cp -r "$WORK/pkg/$RES/ui-media" "$INSTALL_DIR/resources/"
 # mac-icon.png is the app icon (the green spiral). icon.png is an older plain
 # black logo; fall back to it for releases that do not ship mac-icon.png.
 ICON="$INSTALL_DIR/resources/icons/mac-icon.png"
@@ -256,7 +266,7 @@ command -v xdg-mime >/dev/null && xdg-mime default "$(basename "$DESKTOP_FILE")"
 step "Smoke-testing the native module"
 
 ELECTRON_RUN_AS_NODE=1 NODE_PATH="$INSTALL_DIR/resources/app.asar/node_modules" \
-  "$INSTALL_DIR/electron" "$SCRIPT_DIR/scripts/smoke-test.js" "$INSTALL_DIR" \
+  "$INSTALL_DIR/granola" "$SCRIPT_DIR/scripts/smoke-test.js" "$INSTALL_DIR" \
   || die "smoke test failed, the app would not start"
 info "encrypted database, updateHook, bytecode vtab and every native call Granola makes all work"
 

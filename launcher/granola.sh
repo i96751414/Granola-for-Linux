@@ -16,6 +16,10 @@
 #   This switch stops Chromium from changing OS input volumes at all. The mic is
 #   unaffected because Granola already disables AGC for it. If the volume was
 #   already lowered: pactl set-source-volume @DEFAULT_MONITOR@ 100%
+#
+# The Electron binary is installed as "granola", not "electron": with the
+# default name Electron tells the app it is unpackaged, and Granola then runs
+# as a development build.
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec "$DIR/electron" --ozone-platform-hint=auto \
+exec "$DIR/granola" --ozone-platform-hint=auto \
   --disable-features=WebRtcAllowInputVolumeAdjustment "$@"

@@ -33,8 +33,8 @@ If you would rather not run the script, the conversion takes six steps:
 
 1. Get the macOS app: the `Granola-<version>-mac-x64.zip` listed in `https://api.granola.ai/v1/check-for-update/Granola-mac-universal/latest-mac.yml`, or a full `.dmg`. Extract it with a modern `7zz`. The `p7zip` in most distros cannot read a `.dmg`'s LZFSE compression.
 2. Read the Electron version out of `Electron Framework.framework/.../Info.plist`, then download that exact Linux build. Check it against the release's `SHASUMS256.txt`.
-3. Unzip the Linux runtime into your install folder and delete `resources/default_app.asar`.
-4. Copy `app.asar`, `app.asar.unpacked`, and `icons/` from the bundle into the runtime's `resources/`. Skip every Mac binary, since they all sit behind `darwin` checks.
+3. Unzip the Linux runtime into your install folder, delete `resources/default_app.asar`, and rename the `electron` binary to `granola`. With the default name, Electron tells the app it is unpackaged, and Granola runs as a development build: it trusts its development domains, downloads React DevTools at startup, and can't find its tray icons or UI images.
+4. Copy `app.asar`, `app.asar.unpacked`, `icons/`, and `ui-media/` from the bundle into the runtime's `resources/`. Skip every Mac binary, since they all sit behind `darwin` checks.
 5. Patch `app.asar` so the platform it reports to Granola's servers is `Windows`. Granola's API returns a 500 error for `platform=linux`, so sign-in fails without this. `scripts/patch-asar.py` does this. Its comments explain which places it changes and which it leaves alone.
 6. Rebuild `better-sqlite3-multiple-ciphers` for Linux with g++ 11 or newer. Granola's version adds an `updateHook()` and the `SQLITE_ENABLE_BYTECODE_VTAB` option, which no public build has. Releases up to module version 12.x include Granola's C++ source in `app.asar.unpacked`, so build that. Newer releases include only a macOS binary. For those, take the npm release with the same version, apply `patches/better-sqlite3-multiple-ciphers.patch`, and build with `node-gyp rebuild --force_build=1`. Replace only `build/Release/better_sqlite3.node` and keep Granola's JavaScript.
 

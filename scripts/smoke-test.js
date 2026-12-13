@@ -8,7 +8,7 @@
 // granola-linux.sh runs it after every install. To check an existing install:
 //
 //   ELECTRON_RUN_AS_NODE=1 NODE_PATH=~/Applications/granola/resources/app.asar/node_modules \
-//     ~/Applications/granola/electron scripts/smoke-test.js ~/Applications/granola
+//     ~/Applications/granola/granola scripts/smoke-test.js ~/Applications/granola
 'use strict';
 
 const fs = require('fs');
