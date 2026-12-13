@@ -22,6 +22,7 @@ Set `INSTALL_DIR=` to install somewhere else. You need x86-64 and g++ 11 or newe
 | ✅ | Sign-in with Google, Microsoft, or SSO |
 | ✅ | Encrypted local database that survives restarts |
 | ✅ | Microphone recording |
+| ✅ | Tray icon, using the app icon so it shows on dark and light panels |
 | ✅ | System audio, so the other side of a call is transcribed too. Chromium records the monitor of your default output (PulseAudio or PipeWire). It follows the output that is the default when recording starts. |
 | ❌ | Apple Calendar (EventKit). Google and Microsoft calendars still work, since those run on the server. |
 | ❌ | Global hotkeys |
@@ -29,7 +30,7 @@ Set `INSTALL_DIR=` to install somewhere else. You need x86-64 and g++ 11 or newe
 
 ## Build it yourself
 
-If you would rather not run the script, the conversion takes six steps:
+If you would rather not run the script, the conversion takes these steps:
 
 1. Get the macOS app: the `Granola-<version>-mac-x64.zip` listed in `https://api.granola.ai/v1/check-for-update/Granola-mac-universal/latest-mac.yml`, or a full `.dmg`. Extract it with a modern `7zz`. The `p7zip` in most distros cannot read a `.dmg`'s LZFSE compression.
 2. Read the Electron version out of `Electron Framework.framework/.../Info.plist`, then download that exact Linux build. Check it against the release's `SHASUMS256.txt`.
@@ -37,14 +38,15 @@ If you would rather not run the script, the conversion takes six steps:
 4. Copy `app.asar`, `app.asar.unpacked`, `icons/`, and `ui-media/` from the bundle into the runtime's `resources/`. Skip every Mac binary, since they all sit behind `darwin` checks.
 5. Patch `app.asar` so the platform it reports to Granola's servers is `Windows`. Granola's API returns a 500 error for `platform=linux`, so sign-in fails without this. `scripts/patch-asar.py` does this. Its comments explain which places it changes and which it leaves alone.
 6. Rebuild `better-sqlite3-multiple-ciphers` for Linux with g++ 11 or newer. Granola's version adds an `updateHook()` and the `SQLITE_ENABLE_BYTECODE_VTAB` option, which no public build has. Releases up to module version 12.x include Granola's C++ source in `app.asar.unpacked`, so build that. Newer releases include only a macOS binary. For those, take the npm release with the same version, apply `patches/better-sqlite3-multiple-ciphers.patch`, and build with `node-gyp rebuild --force_build=1`. Replace only `build/Release/better_sqlite3.node` and keep Granola's JavaScript.
+7. Replace `resources/icons/iconTemplate*.png` with `mac-icon.png` at the same sizes (`scripts/tray-icon.py`). The originals are black macOS template glyphs, invisible on a dark panel.
 
-Four of those six fail with errors that do not point at the real cause. `granola-linux.sh` has the exact commands, with comments explaining each one.
+Most of those fail with errors that do not point at the real cause. `granola-linux.sh` has the exact commands, with comments explaining each one.
 
 Then launch Electron with `--disable-features=WebRtcAllowInputVolumeAdjustment`, as `launcher/granola.sh` does. Without it, Chromium's automatic gain control turns your output monitor's volume down from 100% to 8% during the first recording. The setting sticks, so later recordings of the other side of a call are nearly silent. If that already happened, run `pactl set-source-volume @DEFAULT_MONITOR@ 100%` to undo it.
 
 ## Notes
 
-- Nothing here gets around licensing or sign-in. You use your own account and the app talks to Granola's real servers. The only change to Granola's code is a platform label that their API refuses to accept.
+- Nothing here gets around licensing or sign-in. You use your own account and the app talks to Granola's real servers. The only change to Granola's own code is a platform label that their API refuses to accept. The installer also swaps the tray icon, as described above.
 - Granola's code belongs to Granola. Do not commit `app.asar`, the `.dmg`, or the release `.zip`. The `.gitignore` covers them and the `.cache/` download folder.
 - Running the script again is safe. It wipes and rebuilds the install folder and leaves your notes in `~/.config/Granola` alone.
 - `./uninstall.sh --purge` also removes the local notes cache and login.
@@ -58,6 +60,7 @@ Most Granola updates need nothing. The script reads the Electron and module vers
 | `granola-linux.sh` | The installer. It runs top to bottom, one step per section. |
 | `launcher/granola.sh` | Installed as the app's launcher. Its comments explain each Electron flag. |
 | `scripts/patch-asar.py` | Same-length byte patches to `app.asar`. Add new ones to its `PATCHES` list. |
+| `scripts/tray-icon.py` | Swaps the black macOS tray glyphs for the app icon at the same sizes. Standard library only. |
 | `scripts/smoke-test.js` | The post-install check of the SQLite module, including that every native method Granola's JavaScript calls exists. It can also check an existing install; see its header. |
 | `patches/better-sqlite3-multiple-ciphers.patch` | Granola's SQLite changes, ported onto the public npm release. |
 

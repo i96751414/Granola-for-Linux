@@ -192,6 +192,20 @@ python3 "$SCRIPT_DIR/scripts/patch-asar.py" "$INSTALL_DIR/resources/app.asar" \
   || die "could not patch app.asar"
 
 
+step "Fixing the tray icon"
+
+# The tray shows icons/iconTemplate*.png: black macOS template glyphs, which
+# are invisible on a dark panel. Swap in the app icon at the same sizes.
+# Cosmetic, so anything unexpected only warns.
+TRAY_SRC="$INSTALL_DIR/resources/icons/mac-icon.png"
+if [[ -f "$TRAY_SRC" ]] && compgen -G "$INSTALL_DIR/resources/icons/iconTemplate*.png" >/dev/null; then
+  python3 "$SCRIPT_DIR/scripts/tray-icon.py" "$TRAY_SRC" "$INSTALL_DIR"/resources/icons/iconTemplate*.png \
+    || printf '\033[33mwarning:\033[0m could not replace the tray icon; it may be invisible on dark panels\n' >&2
+else
+  info "tray icon left as shipped (no mac-icon.png or iconTemplate.png in this release)"
+fi
+
+
 step "Rebuilding better-sqlite3-multiple-ciphers for Linux"
 
 # Granola ships a *patched* better-sqlite3-multiple-ciphers: it adds an
