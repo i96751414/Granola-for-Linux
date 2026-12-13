@@ -1,0 +1,5 @@
+.cache/
+*.dmg
+*.zip
+*.asar
+*.asar.unpacked/

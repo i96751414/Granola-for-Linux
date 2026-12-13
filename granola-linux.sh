@@ -2,18 +2,19 @@
 
 set -euo pipefail
 
-DMG="${1:-}"
+SRC="${1:-}"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/Applications/granola}"
 CACHE_DIR="${CACHE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/.cache}"
 DESKTOP_FILE="${DESKTOP_FILE:-$HOME/.local/share/applications/granola.desktop}"
-RES="Granola/Granola.app/Contents/Resources"
+# Same feed the official macOS installer reads to find the latest release.
+UPDATE_FEED="https://api.granola.ai/v1/check-for-update/Granola-mac-universal/latest-mac.yml"
 
 die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 step() { printf '\n\033[1;36m==>\033[0m \033[1m%s\033[0m\n' "$*"; }
 info() { printf '    %s\n' "$*"; }
 
-[[ -n "$DMG" ]] || die "usage: $0 <path-to-granola.dmg>   (INSTALL_DIR=$INSTALL_DIR)"
-[[ -f "$DMG" ]] || die "no such file: $DMG"
+case "$SRC" in -h|--help) die "usage: $0 [Granola-*-mac-*.zip | Granola.dmg]   (no argument: download the latest release; INSTALL_DIR=$INSTALL_DIR)";; esac
+[[ -z "$SRC" || -f "$SRC" ]] || die "no such file: $SRC"
 
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$CACHE_DIR"
@@ -47,15 +48,68 @@ done
 if [[ -z "$CXX" ]] && command -v g++ >/dev/null; then
   if [[ "$(g++ -dumpversion | cut -d. -f1)" -ge 11 ]]; then CXX=g++; CC=gcc; fi
 fi
-[[ -n "$CXX" ]] || die "need g++ 11 or newer (Electron 42 headers require C++20). Try: sudo apt install g++-11"
+[[ -n "$CXX" ]] || die "need g++ 11 or newer (Electron's headers require C++20). Try: sudo apt install g++-11"
 info "compiler: $CXX ($($CXX -dumpversion))"
 
 
-step "Reading Electron version from the .dmg"
+if [[ -z "$SRC" ]]; then
+  step "Downloading the latest Granola release"
 
-"$SEVENZZ" e "$DMG" \
-  "Granola/Granola.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/Info.plist" \
-  -o"$WORK/fw" -y >/dev/null || die "could not read the .dmg (is it a Granola disk image?)"
+  # The .dmg on granola.ai/download is now a ~1 MB installer that fetches the
+  # app at runtime, so it holds no app.asar. Fetch the full app zip from the
+  # same update feed that installer uses. The x64 zip is the smallest, and the
+  # architecture does not matter: only the platform-independent JS is used.
+  FEED_URL="$(curl -fsSL -o "$WORK/latest-mac.yml" -w '%{url_effective}' "$UPDATE_FEED")" \
+    || die "could not reach Granola's update feed"
+  GR_VER="$(sed -n 's/^version: *//p' "$WORK/latest-mac.yml" | head -1)"
+  GR_ZIP="Granola-$GR_VER-mac-x64.zip"
+  GR_SHA="$(awk -v u="url: $GR_ZIP" 'index($0,u){getline; sub(/^ *sha512: */,""); print; exit}' "$WORK/latest-mac.yml")"
+  [[ -n "$GR_VER" && -n "$GR_SHA" ]] || die "unexpected update feed format; download the zip manually and pass it as an argument"
+  info "latest release: $GR_VER"
+
+  SRC="$CACHE_DIR/$GR_ZIP"
+  if [[ ! -f "$SRC" ]]; then
+    # The feed redirects to a per-release folder that also holds the zips.
+    curl -fL --progress-bar -o "$SRC.part" "${FEED_URL%/*}/$GR_ZIP" || die "download failed"
+    mv "$SRC.part" "$SRC"
+  else
+    info "using cached $GR_ZIP"
+  fi
+  python3 - "$SRC" "$GR_SHA" <<'PYEOF' || { rm -f "$SRC"; die "checksum mismatch for $GR_ZIP (deleted it, re-run to download again)"; }
+import base64, hashlib, sys
+h = hashlib.sha512()
+with open(sys.argv[1], 'rb') as f:
+    for chunk in iter(lambda: f.read(1 << 20), b''):
+        h.update(chunk)
+sys.exit(base64.b64encode(h.digest()).decode() != sys.argv[2])
+PYEOF
+  info "checksum verified"
+fi
+
+
+step "Locating Granola.app in $(basename "$SRC")"
+
+# A full .dmg stores the bundle under Granola/Granola.app, the release zip at
+# Granola.app. Find it by listing the archive instead of hard-coding either.
+APP="$("$SEVENZZ" l -slt "$SRC" 2>/dev/null | awk '
+  /^Path = .*Granola\.app\/Contents\/Resources\/app\.asar$/ && !found {
+    sub(/^Path = /, ""); sub(/\/Contents\/Resources\/app\.asar$/, ""); print; found = 1
+  }' || true)"
+if [[ -z "$APP" ]]; then
+  if "$SEVENZZ" l "$SRC" 2>/dev/null | grep -q 'Install Granola.app'; then
+    die "$(basename "$SRC") is Granola's small installer, which downloads the app at runtime. Run $0 with no argument to download the full app instead."
+  fi
+  die "no Granola.app/Contents/Resources/app.asar in $SRC (is it a Granola .zip or .dmg?)"
+fi
+RES="$APP/Contents/Resources"
+info "found $APP"
+
+
+step "Reading Electron version"
+
+"$SEVENZZ" e "$SRC" \
+  "$APP/Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/Info.plist" \
+  -o"$WORK/fw" -y >/dev/null || die "could not read Electron's Info.plist from $SRC"
 EL_VER="$(grep -A1 CFBundleVersion "$WORK/fw/Info.plist" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
 [[ -n "$EL_VER" ]] || die "could not determine the Electron version"
 info "Electron $EL_VER"
@@ -82,12 +136,12 @@ rm -f "$INSTALL_DIR/resources/default_app.asar"   # the "welcome to Electron" de
 step "Extracting the app payload"
 
 
-"$SEVENZZ" x "$DMG" "$RES/app.asar" "$RES/app.asar.unpacked" "$RES/icons" \
-  -o"$WORK/dmg" -y >/dev/null
-cp -r "$WORK/dmg/$RES/app.asar" "$WORK/dmg/$RES/app.asar.unpacked" \
-      "$WORK/dmg/$RES/icons" "$INSTALL_DIR/resources/"
+"$SEVENZZ" x "$SRC" "$RES/app.asar" "$RES/app.asar.unpacked" "$RES/icons" \
+  -o"$WORK/pkg" -y >/dev/null
+cp -r "$WORK/pkg/$RES/app.asar" "$WORK/pkg/$RES/app.asar.unpacked" \
+      "$WORK/pkg/$RES/icons" "$INSTALL_DIR/resources/"
 cp "$INSTALL_DIR/resources/icons/icon.png" "$INSTALL_DIR/granola-icon.png"
-"$SEVENZZ" e "$DMG" "Granola/Granola.app/Contents/Info.plist" -o"$WORK/appinfo" -y >/dev/null 2>&1 || true
+"$SEVENZZ" e "$SRC" "$APP/Contents/Info.plist" -o"$WORK/appinfo" -y >/dev/null 2>&1 || true
 APP_VER="$(grep -A1 CFBundleShortVersionString "$WORK/appinfo/Info.plist" 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+)+' | head -1)"
 info "Granola ${APP_VER:-?} payload installed"
 
