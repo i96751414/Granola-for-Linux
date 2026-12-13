@@ -141,7 +141,11 @@ step "Extracting the app payload"
   -o"$WORK/pkg" -y >/dev/null
 cp -r "$WORK/pkg/$RES/app.asar" "$WORK/pkg/$RES/app.asar.unpacked" \
       "$WORK/pkg/$RES/icons" "$INSTALL_DIR/resources/"
-cp "$INSTALL_DIR/resources/icons/icon.png" "$INSTALL_DIR/granola-icon.png"
+# mac-icon.png is the app icon (the green spiral). icon.png is an older plain
+# black logo; fall back to it for releases that do not ship mac-icon.png.
+ICON="$INSTALL_DIR/resources/icons/mac-icon.png"
+[[ -f "$ICON" ]] || ICON="$INSTALL_DIR/resources/icons/icon.png"
+cp "$ICON" "$INSTALL_DIR/granola-icon.png"
 "$SEVENZZ" e "$SRC" "$APP/Contents/Info.plist" -o"$WORK/appinfo" -y >/dev/null 2>&1 || true
 APP_VER="$(grep -A1 CFBundleShortVersionString "$WORK/appinfo/Info.plist" 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+)+' | head -1)"
 info "Granola ${APP_VER:-?} payload installed"
