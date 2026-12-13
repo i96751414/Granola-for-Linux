@@ -192,7 +192,7 @@ python3 "$SCRIPT_DIR/scripts/patch-asar.py" "$INSTALL_DIR/resources/app.asar" \
   || die "could not patch app.asar"
 
 
-step "Fixing the tray icon"
+step "Fixing the tray icon and the meeting indicator"
 
 # The tray shows icons/iconTemplate*.png: black macOS template glyphs, which
 # are invisible on a dark panel. Swap in the app icon at the same sizes.
@@ -203,6 +203,17 @@ if [[ -f "$TRAY_SRC" ]] && compgen -G "$INSTALL_DIR/resources/icons/iconTemplate
     || printf '\033[33mwarning:\033[0m could not replace the tray icon; it may be invisible on dark panels\n' >&2
 else
   info "tray icon left as shipped (no mac-icon.png or iconTemplate.png in this release)"
+fi
+
+# Pressing the mouse on the meeting indicator calls a drag addon that exits
+# the whole app on Wayland. The override explains why and turns it off there.
+DRAG="$INSTALL_DIR/resources/app.asar.unpacked/node_modules/electron-click-drag-plugin"
+if [[ -f "$DRAG/index.js" ]]; then
+  mv "$DRAG/index.js" "$DRAG/index.granola.js"
+  install -m 644 "$SCRIPT_DIR/overrides/electron-click-drag-plugin.js" "$DRAG/index.js"
+  info "meeting indicator: drag turned off on Wayland, where it would crash the app"
+elif [[ -d "$DRAG" ]]; then
+  die "electron-click-drag-plugin has no index.js in app.asar.unpacked; see overrides/electron-click-drag-plugin.js"
 fi
 
 

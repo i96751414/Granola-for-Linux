@@ -23,6 +23,7 @@ Set `INSTALL_DIR=` to install somewhere else. You need x86-64 and g++ 11 or newe
 | ✅ | Encrypted local database that survives restarts |
 | ✅ | Microphone recording |
 | ✅ | Tray icon, using the app icon so it shows on dark and light panels |
+| ⚠️ | The floating meeting indicator works, but you can't drag it. On Wayland, dragging would crash the app, so the installer turns it off. |
 | ✅ | System audio, so the other side of a call is transcribed too. Chromium records the monitor of your default output (PulseAudio or PipeWire). It follows the output that is the default when recording starts. |
 | ❌ | Apple Calendar (EventKit). Google and Microsoft calendars still work, since those run on the server. |
 | ❌ | Global hotkeys |
@@ -39,6 +40,7 @@ If you would rather not run the script, the conversion takes these steps:
 5. Patch `app.asar` so the platform it reports to Granola's servers is `Windows`. Granola's API returns a 500 error for `platform=linux`, so sign-in fails without this. `scripts/patch-asar.py` does this. Its comments explain which places it changes and which it leaves alone.
 6. Rebuild `better-sqlite3-multiple-ciphers` for Linux with g++ 11 or newer. Granola's version adds an `updateHook()` and the `SQLITE_ENABLE_BYTECODE_VTAB` option, which no public build has. Releases up to module version 12.x include Granola's C++ source in `app.asar.unpacked`, so build that. Newer releases include only a macOS binary. For those, take the npm release with the same version, apply `patches/better-sqlite3-multiple-ciphers.patch`, and build with `node-gyp rebuild --force_build=1`. Replace only `build/Release/better_sqlite3.node` and keep Granola's JavaScript.
 7. Replace `resources/icons/iconTemplate*.png` with `mac-icon.png` at the same sizes (`scripts/tray-icon.py`). The originals are black macOS template glyphs, invisible on a dark panel.
+8. In `app.asar.unpacked/node_modules/electron-click-drag-plugin`, rename `index.js` to `index.granola.js` and put `overrides/electron-click-drag-plugin.js` in its place. On Wayland, the plugin's Linux build exits the app as soon as you press the mouse on the meeting indicator.
 
 Most of those fail with errors that do not point at the real cause. `granola-linux.sh` has the exact commands, with comments explaining each one.
 
@@ -46,7 +48,7 @@ Then launch Electron with `--disable-features=WebRtcAllowInputVolumeAdjustment`,
 
 ## Notes
 
-- Nothing here gets around licensing or sign-in. You use your own account and the app talks to Granola's real servers. The only change to Granola's own code is a platform label that their API refuses to accept. The installer also swaps the tray icon, as described above.
+- Nothing here gets around licensing or sign-in. You use your own account and the app talks to Granola's real servers. The only change to Granola's own code is a platform label that their API refuses to accept. The installer also swaps the tray icon and the loader of a third-party drag addon, as described above.
 - Granola's code belongs to Granola. Do not commit `app.asar`, the `.dmg`, or the release `.zip`. The `.gitignore` covers them and the `.cache/` download folder.
 - Running the script again is safe. It wipes and rebuilds the install folder and leaves your notes in `~/.config/Granola` alone.
 - `./uninstall.sh --purge` also removes the local notes cache and login.
@@ -61,6 +63,7 @@ Most Granola updates need nothing. The script reads the Electron and module vers
 | `launcher/granola.sh` | Installed as the app's launcher. Its comments explain each Electron flag. |
 | `scripts/patch-asar.py` | Same-length byte patches to `app.asar`. Add new ones to its `PATCHES` list. |
 | `scripts/tray-icon.py` | Swaps the black macOS tray glyphs for the app icon at the same sizes. Standard library only. |
+| `overrides/electron-click-drag-plugin.js` | Replaces the meeting indicator's drag addon loader in `app.asar.unpacked`, so the addon can't crash the app on Wayland. |
 | `scripts/smoke-test.js` | The post-install check of the SQLite module, including that every native method Granola's JavaScript calls exists. It can also check an existing install; see its header. |
 | `patches/better-sqlite3-multiple-ciphers.patch` | Granola's SQLite changes, ported onto the public npm release. |
 
