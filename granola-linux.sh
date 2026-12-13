@@ -199,10 +199,20 @@ cp "$WORK/bs3/build/Release/better_sqlite3.node" \
 
 step "Installing launcher and desktop entry"
 
+# System audio: on Linux Granola asks Electron for a loopback source, which
+# Chromium serves from the default output's PulseAudio/PipeWire monitor. That
+# works, but Granola leaves auto gain control on for this stream (it only turns
+# it off for the mic), and Chromium's AGC then turns the monitor *source volume*
+# down: 100% -> 8% within one recording. That volume sticks, so every later
+# recording of the other side of the call is near silent. On macOS/Windows a
+# loopback has no OS volume, so this only bites on Linux. This feature switch
+# stops Chromium from touching OS input volumes at all; the mic is unaffected
+# because Granola already disables AGC for it.
 cat > "$INSTALL_DIR/granola.sh" <<EOF
 #!/usr/bin/env bash
 DIR="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
-exec "\$DIR/electron" --ozone-platform-hint=auto "\$@"
+exec "\$DIR/electron" --ozone-platform-hint=auto \\
+  --disable-features=WebRtcAllowInputVolumeAdjustment "\$@"
 EOF
 chmod +x "$INSTALL_DIR/granola.sh"
 
