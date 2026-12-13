@@ -147,28 +147,12 @@ APP_VER="$(grep -A1 CFBundleShortVersionString "$WORK/appinfo/Info.plist" 2>/dev
 info "Granola ${APP_VER:-?} payload installed"
 
 
-step "Patching the platform string"
+step "Patching app.asar"
 
-# api.granola.ai answers 500 Internal Server Error to any request carrying
-# platform=linux, including the sign-in URL, so login is impossible without
-# this. The app maps darwin->macOS and win32->Windows and passes anything else
-# through verbatim; rewrite that fallback so Linux reports Windows.
-#
-# The replacement is byte-for-byte the same length (padded with spaces) because
-# an .asar has a header that records file offsets. Stock Electron does not
-# verify asar integrity on Linux, so an in-place edit is safe.
-python3 - "$INSTALL_DIR/resources/app.asar" <<'PYEOF'
-import sys, pathlib
-p = pathlib.Path(sys.argv[1]); data = p.read_bytes(); total = 0
-for pat in (b'?`Windows`:window.electron.platform', b'?`Windows`:process.platform'):
-    rep = b'?`Windows`:`Windows`'.ljust(len(pat))
-    total += data.count(pat)
-    data = data.replace(pat, rep)
-if total == 0:
-    sys.exit("no platform fallback found. Granola's bundler output may have changed")
-p.write_bytes(data)
-print(f"    rewrote {total} platform fallback(s)")
-PYEOF
+# Same-length byte patches, such as reporting the platform as Windows so that
+# Granola's API accepts sign-in. Each one is explained in the script.
+python3 "$SCRIPT_DIR/scripts/patch-asar.py" "$INSTALL_DIR/resources/app.asar" \
+  || die "could not patch app.asar"
 
 
 step "Rebuilding better-sqlite3-multiple-ciphers for Linux"
@@ -220,22 +204,9 @@ cp "$WORK/bs3/build/Release/better_sqlite3.node" "$BS3/build/Release/"
 
 step "Installing launcher and desktop entry"
 
-# System audio: on Linux Granola asks Electron for a loopback source, which
-# Chromium serves from the default output's PulseAudio/PipeWire monitor. That
-# works, but Granola leaves auto gain control on for this stream (it only turns
-# it off for the mic), and Chromium's AGC then turns the monitor *source volume*
-# down: 100% -> 8% within one recording. That volume sticks, so every later
-# recording of the other side of the call is near silent. On macOS/Windows a
-# loopback has no OS volume, so this only bites on Linux. This feature switch
-# stops Chromium from touching OS input volumes at all; the mic is unaffected
-# because Granola already disables AGC for it.
-cat > "$INSTALL_DIR/granola.sh" <<EOF
-#!/usr/bin/env bash
-DIR="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
-exec "\$DIR/electron" --ozone-platform-hint=auto \\
-  --disable-features=WebRtcAllowInputVolumeAdjustment "\$@"
-EOF
-chmod +x "$INSTALL_DIR/granola.sh"
+# The launcher's comments explain its Electron flags, including the one that
+# keeps system audio capture from silencing itself.
+install -m 755 "$SCRIPT_DIR/launcher/granola.sh" "$INSTALL_DIR/granola.sh"
 
 mkdir -p "$(dirname "$DESKTOP_FILE")"
 cat > "$DESKTOP_FILE" <<EOF
@@ -259,24 +230,8 @@ command -v xdg-mime >/dev/null && xdg-mime default "$(basename "$DESKTOP_FILE")"
 step "Smoke-testing the native module"
 
 ELECTRON_RUN_AS_NODE=1 NODE_PATH="$INSTALL_DIR/resources/app.asar/node_modules" \
-  "$INSTALL_DIR/electron" -e "
-    const Database = require('$BS3/lib/index.js');
-    const db = new Database('$WORK/smoke.db');
-    // Same cipher choice and key format as Granola's sqlite worker.
-    const cipher = db.pragma('mc_aes_info', { simple: true }) === 'hardware' ? 'aegis' : 'chacha20';
-    db.pragma(\"cipher = '\" + cipher + \"'\");
-    db.pragma('key = \"raw:hex:' + 'ab'.repeat(32) + '\"');
-    db.pragma('journal_mode = WAL');
-    db.exec('CREATE TABLE t(a)');
-    const events = [];
-    db.updateHook((op, schema, table, rowid) => events.push([op, schema, table, rowid].join(':')));
-    db.prepare('INSERT INTO t VALUES (1)').run();
-    db.prepare('UPDATE t SET a = 2 WHERE a = 1').run();
-    if (db.prepare('SELECT count(*) c FROM t').get().c !== 1) throw new Error('insert failed');
-    if (events.join() !== 'insert:main:t:1,update:main:t:1') throw new Error('updateHook reported ' + JSON.stringify(events));
-    if (!(db.prepare(\"SELECT count(*) c FROM bytecode('SELECT 1')\").get().c > 0)) throw new Error('no bytecode vtab');
-    db.close();
-  " || die "smoke test failed, the app would not start"
+  "$INSTALL_DIR/electron" "$SCRIPT_DIR/scripts/smoke-test.js" "$INSTALL_DIR" \
+  || die "smoke test failed, the app would not start"
 info "encrypted database, updateHook and bytecode vtab all work"
 
 printf '\n\033[32m✓ Granola %s is installed.\033[0m\n' "$APP_VER"

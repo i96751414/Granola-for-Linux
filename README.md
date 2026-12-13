@@ -35,12 +35,12 @@ If you would rather not run the script, the conversion takes six steps:
 2. Read the Electron version out of `Electron Framework.framework/.../Info.plist`, then download that exact Linux build.
 3. Unzip the Linux runtime into your install folder and delete `resources/default_app.asar`.
 4. Copy `app.asar`, `app.asar.unpacked`, and `icons/` from the bundle into the runtime's `resources/`. Skip every Mac binary, since they all sit behind `darwin` checks.
-5. Patch the platform string inside `app.asar` so it reports `Windows`. Granola's API returns a 500 error for `platform=linux`, so sign-in fails without this.
+5. Patch the platform string inside `app.asar` so it reports `Windows`. Granola's API returns a 500 error for `platform=linux`, so sign-in fails without this. `scripts/patch-asar.py` does this.
 6. Rebuild `better-sqlite3-multiple-ciphers` for Linux with g++ 11 or newer. Granola's version adds an `updateHook()` and the `SQLITE_ENABLE_BYTECODE_VTAB` option, which no public build has. Releases up to module version 12.x include Granola's C++ source in `app.asar.unpacked`, so build that. Newer releases include only a macOS binary. For those, take the npm release with the same version, apply `patches/better-sqlite3-multiple-ciphers.patch`, and build with `node-gyp rebuild --force_build=1`. Replace only `build/Release/better_sqlite3.node` and keep Granola's JavaScript.
 
 Four of those six fail with errors that do not point at the real cause. `granola-linux.sh` has the exact commands, with comments explaining each one.
 
-Then launch Electron with `--disable-features=WebRtcAllowInputVolumeAdjustment`. Without it, Chromium's automatic gain control turns your output monitor's volume down from 100% to 8% during the first recording. The setting sticks, so later recordings of the other side of a call are nearly silent. If that already happened, run `pactl set-source-volume @DEFAULT_MONITOR@ 100%` to undo it.
+Then launch Electron with `--disable-features=WebRtcAllowInputVolumeAdjustment`, as `launcher/granola.sh` does. Without it, Chromium's automatic gain control turns your output monitor's volume down from 100% to 8% during the first recording. The setting sticks, so later recordings of the other side of a call are nearly silent. If that already happened, run `pactl set-source-volume @DEFAULT_MONITOR@ 100%` to undo it.
 
 ## Notes
 
@@ -51,13 +51,23 @@ Then launch Electron with `--disable-features=WebRtcAllowInputVolumeAdjustment`.
 
 ## Maintaining
 
-Most Granola updates need nothing. The script reads the Electron and module versions from each release. Two things can break.
+Most Granola updates need nothing. The script reads the Electron and module versions from each release.
+
+| File | What it is |
+|---|---|
+| `granola-linux.sh` | The installer. It runs top to bottom, one step per section. |
+| `launcher/granola.sh` | Installed as the app's launcher. Its comments explain each Electron flag. |
+| `scripts/patch-asar.py` | Same-length byte patches to `app.asar`. Add new ones to its `PATCHES` list. |
+| `scripts/smoke-test.js` | The post-install check of the SQLite module. It can also check an existing install; see its header. |
+| `patches/better-sqlite3-multiple-ciphers.patch` | Granola's SQLite changes, ported onto the public npm release. |
+
+Two things can break.
 
 **The SQLite patch stops applying.** This happens when Granola moves to a new version of `better-sqlite3-multiple-ciphers`. The script stops with "does not apply to vX.Y.Z". To fix it:
 
 1. Check what Granola changed. Compare the release's `app.asar.unpacked/node_modules/better-sqlite3-multiple-ciphers/lib/` with `lib/` from `npm pack better-sqlite3-multiple-ciphers@X.Y.Z`. Today the only intended differences are the `updateHook` wrapper in `lib/methods/wrappers.js` and `lib/database.js`, and a `lib/binding.js` that refuses prebuilt binaries. Its comment names the native patches. A new method there means a new native change to port.
 2. Unpack the npm release twice, as `a/` and `b/`. Apply the old patch to `b/` with `patch -p1` and fix the rejected hunks by hand.
 3. Run `diff -ruN a/deps/defines.gypi b/deps/defines.gypi; diff -ruN a/src b/src`. Put the output under the header of `patches/better-sqlite3-multiple-ciphers.patch`.
-4. Run the script. Its smoke test opens a database encrypted the way Granola does it. It then checks that `updateHook` reports inserts and updates and that the `bytecode()` table exists.
+4. Run the script. Its smoke test, `scripts/smoke-test.js`, opens a database encrypted the way Granola does it. It then checks that `updateHook` reports inserts and updates and that the `bytecode()` table exists.
 
-**A byte patch stops matching.** If Granola's bundler output changes, the platform-string patch fails with "no platform fallback found". Find the new spelling in `app.asar` and update the pattern. The replacement must stay the same length.
+**A byte patch stops matching.** If Granola's bundler output changes, `scripts/patch-asar.py` fails with "no platform fallback found". Find the new spelling in `app.asar` and add it to that patch's `patterns`. A replacement can't be longer than the text it replaces; the script checks this.
